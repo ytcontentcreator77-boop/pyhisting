@@ -273,7 +273,7 @@ def _install_premium_emoji_support():
                     label = label.replace(token, "")
                 for token in UNSUPPORTED_EMOJI:
                     label = label.replace(token, "")
-                label = re.sub(r"\\s{2,}", " ", label).strip()
+                label = re.sub(r"\s{2,}", " ", label).strip()
                 if args:
                     args[0] = label
                 else:
