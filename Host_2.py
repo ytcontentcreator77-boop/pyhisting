@@ -91,6 +91,141 @@ os.makedirs(IROTECH_DIR, exist_ok=True)
 os.makedirs(PENDING_ZIPS_DIR, exist_ok=True)
 
 bot = telebot.TeleBot(TOKEN)
+
+# --- Telegram Premium custom emoji support ---
+# Custom emoji are sent as Telegram entities, preserving the existing Markdown.
+PREMIUM_EMOJI_IDS = {
+    "📢": "5889016933004612635",
+    "📤": "5433614747381538714",
+    "📂": "5258514780469075716",
+    "⚡": "5895638385300606573",
+    "📊": "5231200819986047254",
+    "📦": "5258134813302332906",
+    "⚙️": "5895704875689316106",
+    "👤": "5260399854500191689",
+    "📞": "5467539229468793355",
+    "💬": "5933769822214034093",
+    "💰": "5258204546391351475",
+    "🔒": "5296369303661067030",
+    "🟢": "6158848867556138997",
+    "👑": "6129635212973316679",
+    "🛠": "5454088268071065036",
+    "🛠️": "5454088268071065036",
+    "👥": "5258513401784573443",
+    "📋": "6129399728506412489",
+    "➕": "5258108352008823107",
+    "➖": "5465184436339372102",
+    "🔍": "5231012545799666522",
+    "🚫": "6129840374971112593",
+    "✅": "6156558816763714393",
+    "🔴": "5411225014148014586",
+    "🔄": "6159069272392867279",
+    "🗑": "5258130763148172425",
+    "🗑️": "5258130763148172425",
+    "✏️": "5395444784611480792",
+    "🔙": "5453891988065637297",
+    "🏃": "5895221391220804630",
+    "🏃‍♂️": "5895221391220804630",
+    "🚀": "5445284980978621387",
+    "🐍": "5175061663237276437",
+    "💡": "5258216851472654189",
+    "🎉": "6129579803600231171",
+    "👋": "5778620257564366267",
+    "🏖": "5433645645376264953",
+    "🏖️": "5433645645376264953",
+    "🏓": "5269563867305879894",
+    "🚦": "6269130601081608904",
+    "⏳": "5373221902267457807",
+    "📅": "5413879192267805083",
+    "🗓": "5413879192267805083",
+    "🗓️": "5413879192267805083",
+    "🔔": "6129577213734952104",
+    "🔕": "5260264520080695245",
+    "⚠️": "6172475875368373616",
+    "❌": "6156942524846973028",
+    "🚨": "6129532640564354033",
+    "📝": "5451611974611781917",
+    "🛡": "5895576786879647172",
+    "🛡️": "5895576786879647172",
+    "🎯": "5350460637182993292",
+    "🌸": "5280764381804650651",
+    "🐛": "5397991236361527676",
+}
+
+# These were not supplied with custom emoji IDs; remove them rather than
+# leave ordinary emoji or invent IDs.
+UNSUPPORTED_EMOJI = ("🔓", "📜", "📛", "🗜️")
+
+def _premium_emoji_text_and_entities(value):
+    if not isinstance(value, str) or not value:
+        return value, None
+    text_out = []
+    entities = []
+    utf16_offset = 0
+    i = 0
+    # Longest-first matching keeps variation selectors and joined emoji intact.
+    tokens = sorted(set(PREMIUM_EMOJI_IDS) | set(UNSUPPORTED_EMOJI), key=len, reverse=True)
+    while i < len(value):
+        token = next((t for t in tokens if value.startswith(t, i)), None)
+        if token is not None:
+            emoji_id = PREMIUM_EMOJI_IDS.get(token)
+            if emoji_id:
+                entities.append(types.MessageEntity(
+                    type="custom_emoji", offset=utf16_offset, length=len(token.encode("utf-16-le")) // 2,
+                    custom_emoji_id=emoji_id
+                ))
+                text_out.append(token)
+                utf16_offset += len(token.encode("utf-16-le")) // 2
+            i += len(token)
+            continue
+        ch = value[i]
+        text_out.append(ch)
+        utf16_offset += len(ch.encode("utf-16-le")) // 2
+        i += 1
+    return "".join(text_out), (entities or None)
+
+def _install_premium_emoji_support():
+    # Patch outgoing text/caption methods once. Existing parse_mode, markup,
+    # reply parameters and all other options are preserved.
+    for method_name, text_arg, kwarg_name in (
+        ("send_message", 1, "entities"),
+        ("edit_message_text", 0, "entities"),
+        ("send_photo", None, "caption_entities"),
+        ("send_video", None, "caption_entities"),
+    ):
+        original = getattr(bot, method_name, None)
+        if original is None or getattr(original, "_premium_wrapped", False):
+            continue
+        def make_wrapper(fn, arg_index, entity_key):
+            def wrapped(*args, **kwargs):
+                args = list(args)
+                if arg_index is None:
+                    value = kwargs.get("caption")
+                    if value is None:
+                        return fn(*args, **kwargs)
+                    new_value, generated = _premium_emoji_text_and_entities(value)
+                    kwargs["caption"] = new_value
+                else:
+                    if len(args) > arg_index:
+                        value = args[arg_index]
+                        new_value, generated = _premium_emoji_text_and_entities(value)
+                        args[arg_index] = new_value
+                    else:
+                        value = kwargs.get("text")
+                        if value is None:
+                            return fn(*args, **kwargs)
+                        new_value, generated = _premium_emoji_text_and_entities(value)
+                        kwargs["text"] = new_value
+                if generated:
+                    existing = kwargs.get(entity_key) or []
+                    kwargs[entity_key] = list(existing) + generated
+                return fn(*args, **kwargs)
+            wrapped._premium_wrapped = True
+            return wrapped
+        setattr(bot, method_name, make_wrapper(original, text_arg, kwarg_name))
+
+_install_premium_emoji_support()
+# --- End Premium custom emoji support ---
 BOT_START_TIME = time.time()
 
 # --- Data structures ---
