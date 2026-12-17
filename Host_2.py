@@ -162,6 +162,19 @@ UNSUPPORTED_EMOJI = (
     "🟠", "🟡", "🟨", "🤖"
 )
 
+def _is_emoji_codepoint(ch):
+    """Fallback detector for emoji not present in the supplied ID list."""
+    cp = ord(ch)
+    return (
+        0x1F000 <= cp <= 0x1FAFF or
+        0x2600 <= cp <= 0x27BF or
+        0x2300 <= cp <= 0x23FF or
+        0x2B00 <= cp <= 0x2BFF or
+        cp in (0x200D, 0x20E3, 0xFE0F, 0xFE0E) or
+        0x1F1E6 <= cp <= 0x1F1FF
+    )
+
+
 def _premium_emoji_text_and_entities(value):
     if not isinstance(value, str) or not value:
         return value, None
@@ -185,6 +198,9 @@ def _premium_emoji_text_and_entities(value):
             i += len(token)
             continue
         ch = value[i]
+        if _is_emoji_codepoint(ch):
+            i += 1
+            continue
         text_out.append(ch)
         utf16_offset += len(ch.encode("utf-16-le")) // 2
         i += 1
@@ -196,7 +212,7 @@ def _strip_unavailable_emoji(value):
         return value
     for token in sorted(UNSUPPORTED_EMOJI, key=len, reverse=True):
         value = value.replace(token, "")
-    return re.sub(r"\\s{2,}", " ", value).strip()
+    return re.sub(r"\s{2,}", " ", value).strip()
 
 
 def _all_emoji_tokens():
@@ -209,7 +225,8 @@ def _strip_all_emoji(value):
         return value
     for token in _all_emoji_tokens():
         value = value.replace(token, "")
-    return re.sub(r"\\s{2,}", " ", value).strip()
+    value = "".join(ch for ch in value if not _is_emoji_codepoint(ch))
+    return re.sub(r"\s{2,}", " ", value).strip()
 
 
 def _install_premium_emoji_support():
@@ -313,7 +330,7 @@ def _install_premium_emoji_support():
                         break
                 for token in _all_emoji_tokens():
                     label = label.replace(token, "")
-                label = re.sub(r"\\s{2,}", " ", label).strip()
+                label = re.sub(r"\s{2,}", " ", label).strip()
                 if args:
                     args[0] = label
                 else:
@@ -344,7 +361,7 @@ def _install_premium_emoji_support():
             if isinstance(label, str):
                 for token in _all_emoji_tokens():
                     label = label.replace(token, "")
-                label = re.sub(r"\\s{2,}", " ", label).strip()
+                label = re.sub(r"\s{2,}", " ", label).strip()
                 if args:
                     args[0] = label
                 else:
@@ -447,7 +464,7 @@ _install_premium_emoji_support()
             if isinstance(label, str):
                 for token in UNSUPPORTED_EMOJI:
                     label = label.replace(token, "")
-                label = re.sub(r"\\s{2,}", " ", label).strip()
+                label = re.sub(r"\s{2,}", " ", label).strip()
                 if args:
                     args[0] = label
                 else:
