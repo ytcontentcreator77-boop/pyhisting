@@ -328,8 +328,7 @@ def _install_premium_emoji_support():
                         icon_id = PREMIUM_EMOJI_IDS.get(token)
                         label = label[len(token):].lstrip()
                         break
-                for token in _all_emoji_tokens():
-                    label = label.replace(token, "")
+                label = _strip_all_emoji(label)
                 label = re.sub(r"\s{2,}", " ", label).strip()
                 if args:
                     args[0] = label
@@ -350,6 +349,20 @@ def _install_premium_emoji_support():
         inline_cls.to_dict = premium_inline_to_dict
         inline_cls._premium_icon_patched = True
 
+    # Callback-query popups do not accept MessageEntity arrays. Remove emoji
+    # there rather than leaving unsupported ordinary emoji in Telegram alerts.
+    original_answer_callback = getattr(bot, "answer_callback_query", None)
+    if original_answer_callback and not getattr(original_answer_callback, "_premium_text_wrapped", False):
+        def premium_answer_callback(*args, **kwargs):
+            args = list(args)
+            if len(args) > 1 and isinstance(args[1], str):
+                args[1] = _strip_all_emoji(args[1])
+            elif isinstance(kwargs.get("text"), str):
+                kwargs["text"] = _strip_all_emoji(kwargs["text"])
+            return original_answer_callback(*args, **kwargs)
+        premium_answer_callback._premium_text_wrapped = True
+        bot.answer_callback_query = premium_answer_callback
+
     # Reply keyboards cannot render custom emoji. Strip every emoji from their
     # labels; all main navigation is presented with inline buttons instead.
     keyboard_cls = types.KeyboardButton
@@ -360,109 +373,6 @@ def _install_premium_emoji_support():
             label = args[0] if args else kwargs.get("text", "")
             if isinstance(label, str):
                 for token in _all_emoji_tokens():
-                    label = label.replace(token, "")
-                label = re.sub(r"\s{2,}", " ", label).strip()
-                if args:
-                    args[0] = label
-                else:
-                    kwargs["text"] = label
-            original_keyboard_init(self, *args, **kwargs)
-        keyboard_cls.__init__ = premium_keyboard_init
-        keyboard_cls._premium_label_patched = True
-
-_install_premium_emoji_support()
-# --- End Premium custom emoji support ---
-:
-    # Patch outgoing text/caption methods once. Existing parse_mode, markup,
-    # reply parameters and all other options are preserved.
-    for method_name, text_arg, kwarg_name in (
-        ("send_message", 1, "entities"),
-        ("edit_message_text", 0, "entities"),
-        ("send_photo", None, "caption_entities"),
-        ("send_video", None, "caption_entities"),
-    ):
-        original = getattr(bot, method_name, None)
-        if original is None or getattr(original, "_premium_wrapped", False):
-            continue
-        def make_wrapper(fn, arg_index, entity_key):
-            def wrapped(*args, **kwargs):
-                args = list(args)
-                if arg_index is None:
-                    value = kwargs.get("caption")
-                    if value is None:
-                        return fn(*args, **kwargs)
-                    new_value, generated = _premium_emoji_text_and_entities(value)
-                    kwargs["caption"] = new_value
-                else:
-                    if len(args) > arg_index:
-                        value = args[arg_index]
-                        new_value, generated = _premium_emoji_text_and_entities(value)
-                        args[arg_index] = new_value
-                    else:
-                        value = kwargs.get("text")
-                        if value is None:
-                            return fn(*args, **kwargs)
-                        new_value, generated = _premium_emoji_text_and_entities(value)
-                        kwargs["text"] = new_value
-                if generated:
-                    existing = kwargs.get(entity_key) or []
-                    kwargs[entity_key] = list(existing) + generated
-                return fn(*args, **kwargs)
-            wrapped._premium_wrapped = True
-            return wrapped
-        setattr(bot, method_name, make_wrapper(original, text_arg, kwarg_name))
-
-    # InlineKeyboardButton supports icon_custom_emoji_id in current Bot API.
-    # Move a leading supplied emoji into the button's icon field.
-    inline_cls = types.InlineKeyboardButton
-    if not getattr(inline_cls, "_premium_icon_patched", False):
-        original_init = inline_cls.__init__
-        original_to_dict = inline_cls.to_dict
-        def premium_inline_init(self, *args, **kwargs):
-            args = list(args)
-            label = args[0] if args else kwargs.get("text", "")
-            if isinstance(label, str):
-                for token in sorted(PREMIUM_EMOJI_IDS, key=len, reverse=True):
-                    if label.startswith(token):
-                        self._premium_icon_custom_emoji_id = PREMIUM_EMOJI_IDS[token]
-                        label = label[len(token):].lstrip()
-                        if args:
-                            args[0] = label
-                        else:
-                            kwargs["text"] = label
-                        break
-                for token in UNSUPPORTED_EMOJI:
-                    label = label.replace(token, "")
-                if args:
-                    args[0] = label
-                else:
-                    kwargs["text"] = label
-            original_init(self, *args, **kwargs)
-        def premium_inline_to_dict(self):
-            data = original_to_dict(self)
-            icon_id = getattr(self, "_premium_icon_custom_emoji_id", None)
-            if icon_id:
-                data["icon_custom_emoji_id"] = icon_id
-            return data
-        inline_cls.__init__ = premium_inline_init
-        inline_cls.to_dict = premium_inline_to_dict
-        inline_cls._premium_icon_patched = True
-
-    # Reply-keyboard labels must retain their exact text: Telegram sends that
-    # label back as message.text when the user taps it. Removing the emoji here
-    # made the button send only "CHECK FILES", which no longer matched the
-    # button dispatcher and also lost the emoji in the response flow.
-    # Reply keyboards cannot render Premium custom-emoji icons themselves, but
-    # preserving the original emoji lets the outgoing reply convert it into a
-    # Premium custom-emoji MessageEntity.
-    keyboard_cls = types.KeyboardButton
-    if not getattr(keyboard_cls, "_premium_label_patched", False):
-        original_keyboard_init = keyboard_cls.__init__
-        def premium_keyboard_init(self, *args, **kwargs):
-            args = list(args)
-            label = args[0] if args else kwargs.get("text", "")
-            if isinstance(label, str):
-                for token in UNSUPPORTED_EMOJI:
                     label = label.replace(token, "")
                 label = re.sub(r"\s{2,}", " ", label).strip()
                 if args:
