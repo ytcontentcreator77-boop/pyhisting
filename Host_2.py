@@ -2253,7 +2253,9 @@ def _logic_send_welcome(message):
         f"› Auto-install missing packages\n\n"
         f"👇 *Tap a button below to get started!*"
     )
-    main_reply_markup = create_reply_keyboard_main_menu(user_id)
+    # Use inline buttons here so Telegram can render the Premium custom-emoji icon.
+    # Reply-keyboard buttons do not support icon_custom_emoji_id.
+    main_reply_markup = create_main_menu_inline(user_id)
     try:
         if photo_file_id:
             bot.send_photo(chat_id, photo_file_id, caption=welcome_msg,
