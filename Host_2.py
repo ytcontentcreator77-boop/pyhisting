@@ -224,6 +224,64 @@ def _install_premium_emoji_support():
             return wrapped
         setattr(bot, method_name, make_wrapper(original, text_arg, kwarg_name))
 
+    # InlineKeyboardButton supports icon_custom_emoji_id in current Bot API.
+    # Move a leading supplied emoji into the button's icon field.
+    inline_cls = types.InlineKeyboardButton
+    if not getattr(inline_cls, "_premium_icon_patched", False):
+        original_init = inline_cls.__init__
+        original_to_dict = inline_cls.to_dict
+        def premium_inline_init(self, *args, **kwargs):
+            args = list(args)
+            label = args[0] if args else kwargs.get("text", "")
+            if isinstance(label, str):
+                for token in sorted(PREMIUM_EMOJI_IDS, key=len, reverse=True):
+                    if label.startswith(token):
+                        self._premium_icon_custom_emoji_id = PREMIUM_EMOJI_IDS[token]
+                        label = label[len(token):].lstrip()
+                        if args:
+                            args[0] = label
+                        else:
+                            kwargs["text"] = label
+                        break
+                for token in UNSUPPORTED_EMOJI:
+                    label = label.replace(token, "")
+                if args:
+                    args[0] = label
+                else:
+                    kwargs["text"] = label
+            original_init(self, *args, **kwargs)
+        def premium_inline_to_dict(self):
+            data = original_to_dict(self)
+            icon_id = getattr(self, "_premium_icon_custom_emoji_id", None)
+            if icon_id:
+                data["icon_custom_emoji_id"] = icon_id
+            return data
+        inline_cls.__init__ = premium_inline_init
+        inline_cls.to_dict = premium_inline_to_dict
+        inline_cls._premium_icon_patched = True
+
+    # Reply-keyboard buttons do not support Premium custom-emoji icons.
+    # Keep their labels clean instead of showing unsupported ordinary emoji.
+    keyboard_cls = types.KeyboardButton
+    if not getattr(keyboard_cls, "_premium_label_patched", False):
+        original_keyboard_init = keyboard_cls.__init__
+        def premium_keyboard_init(self, *args, **kwargs):
+            args = list(args)
+            label = args[0] if args else kwargs.get("text", "")
+            if isinstance(label, str):
+                for token in sorted(PREMIUM_EMOJI_IDS, key=len, reverse=True):
+                    label = label.replace(token, "")
+                for token in UNSUPPORTED_EMOJI:
+                    label = label.replace(token, "")
+                label = re.sub(r"\\s{2,}", " ", label).strip()
+                if args:
+                    args[0] = label
+                else:
+                    kwargs["text"] = label
+            original_keyboard_init(self, *args, **kwargs)
+        keyboard_cls.__init__ = premium_keyboard_init
+        keyboard_cls._premium_label_patched = True
+
 _install_premium_emoji_support()
 # --- End Premium custom emoji support ---
 BOT_START_TIME = time.time()
