@@ -233,45 +233,57 @@ def _install_premium_emoji_support():
     # Convert every outgoing message/caption into Telegram custom-emoji entities.
     # Include common media and edit methods so the treatment is not limited to
     # send_message / edit_message_text.
-    for method_name, text_arg, entity_key in (
-        ("send_message", 1, "entities"),
-        ("edit_message_text", 0, "entities"),
-        ("send_photo", None, "caption_entities"),
-        ("send_video", None, "caption_entities"),
-        ("send_document", None, "caption_entities"),
-        ("send_animation", None, "caption_entities"),
-        ("send_audio", None, "caption_entities"),
-        ("send_voice", None, "caption_entities"),
-        ("edit_message_caption", None, "caption_entities"),
+    for method_name, arg_index, value_key, entity_key in (
+        ("send_message", 1, "text", "entities"),
+        ("edit_message_text", 0, "text", "entities"),
+        ("send_photo", 2, "caption", "caption_entities"),
+        ("send_video", 2, "caption", "caption_entities"),
+        ("send_document", 2, "caption", "caption_entities"),
+        ("send_animation", 2, "caption", "caption_entities"),
+        ("send_audio", 2, "caption", "caption_entities"),
+        ("send_voice", 2, "caption", "caption_entities"),
+        ("edit_message_caption", 0, "caption", "caption_entities"),
     ):
         original = getattr(bot, method_name, None)
         if original is None or getattr(original, "_premium_wrapped", False):
             continue
-        def make_wrapper(fn, arg_index, entity_name):
+        def make_wrapper(fn, index, key, entity_name):
             def wrapped(*args, **kwargs):
                 args = list(args)
-                if arg_index is None:
-                    value = kwargs.get("caption")
-                    if value is None:
-                        return fn(*args, **kwargs)
+                if len(args) > index:
+                    value = args[index]
                     new_value, generated = _premium_emoji_text_and_entities(value)
-                    kwargs["caption"] = new_value
-                elif len(args) > arg_index:
-                    value = args[arg_index]
-                    new_value, generated = _premium_emoji_text_and_entities(value)
-                    args[arg_index] = new_value
+                    args[index] = new_value
                 else:
-                    value = kwargs.get("text")
+                    value = kwargs.get(key)
                     if value is None:
                         return fn(*args, **kwargs)
                     new_value, generated = _premium_emoji_text_and_entities(value)
-                    kwargs["text"] = new_value
+                    kwargs[key] = new_value
                 if generated:
                     kwargs[entity_name] = list(kwargs.get(entity_name) or []) + generated
                 return fn(*args, **kwargs)
             wrapped._premium_wrapped = True
             return wrapped
-        setattr(bot, method_name, make_wrapper(original, text_arg, entity_key))
+        setattr(bot, method_name, make_wrapper(original, arg_index, value_key, entity_key))
+
+    # Captions inside media groups use each InputMedia item's caption_entities.
+    original_media_group = getattr(bot, "send_media_group", None)
+    if original_media_group and not getattr(original_media_group, "_premium_wrapped", False):
+        def premium_send_media_group(*args, **kwargs):
+            args = list(args)
+            media = args[1] if len(args) > 1 else kwargs.get("media")
+            if media:
+                for item in media:
+                    caption = getattr(item, "caption", None)
+                    if isinstance(caption, str):
+                        new_caption, generated = _premium_emoji_text_and_entities(caption)
+                        item.caption = new_caption
+                        if generated:
+                            item.caption_entities = list(getattr(item, "caption_entities", None) or []) + generated
+            return original_media_group(*args, **kwargs)
+        premium_send_media_group._premium_wrapped = True
+        bot.send_media_group = premium_send_media_group
 
     # Telegram command descriptions and bot profile descriptions do not accept
     # MessageEntity objects. Remove unsupported emoji there instead of leaving
@@ -372,8 +384,7 @@ def _install_premium_emoji_support():
             args = list(args)
             label = args[0] if args else kwargs.get("text", "")
             if isinstance(label, str):
-                for token in _all_emoji_tokens():
-                    label = label.replace(token, "")
+                label = _strip_all_emoji(label)
                 label = re.sub(r"\s{2,}", " ", label).strip()
                 if args:
                     args[0] = label
