@@ -203,6 +203,15 @@ def _all_emoji_tokens():
     return sorted(set(PREMIUM_EMOJI_IDS) | set(UNSUPPORTED_EMOJI), key=len, reverse=True)
 
 
+def _strip_all_emoji(value):
+    """Remove all emoji where Telegram does not support message entities."""
+    if not isinstance(value, str) or not value:
+        return value
+    for token in _all_emoji_tokens():
+        value = value.replace(token, "")
+    return re.sub(r"\\s{2,}", " ", value).strip()
+
+
 def _install_premium_emoji_support():
     # Convert every outgoing message/caption into Telegram custom-emoji entities.
     # Include common media and edit methods so the treatment is not limited to
@@ -263,7 +272,7 @@ def _install_premium_emoji_support():
                     if commands:
                         cleaned = []
                         for command in commands:
-                            description = _strip_unavailable_emoji(getattr(command, "description", ""))
+                            description = _strip_all_emoji(getattr(command, "description", ""))
                             try:
                                 command.description = description
                             except Exception:
@@ -277,9 +286,9 @@ def _install_premium_emoji_support():
                     keys = ("description", "short_description")
                     for key in keys:
                         if key in kwargs and isinstance(kwargs[key], str):
-                            kwargs[key] = _strip_unavailable_emoji(kwargs[key])
+                            kwargs[key] = _strip_all_emoji(kwargs[key])
                     if args:
-                        args = [_strip_unavailable_emoji(v) if isinstance(v, str) else v for v in args]
+                        args = [_strip_all_emoji(v) if isinstance(v, str) else v for v in args]
                 return fn(*args, **kwargs)
             wrapped._premium_description_wrapped = True
             return wrapped
