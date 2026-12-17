@@ -260,8 +260,13 @@ def _install_premium_emoji_support():
         inline_cls.to_dict = premium_inline_to_dict
         inline_cls._premium_icon_patched = True
 
-    # Reply-keyboard buttons do not support Premium custom-emoji icons.
-    # Keep their labels clean instead of showing unsupported ordinary emoji.
+    # Reply-keyboard labels must retain their exact text: Telegram sends that
+    # label back as message.text when the user taps it. Removing the emoji here
+    # made the button send only "CHECK FILES", which no longer matched the
+    # button dispatcher and also lost the emoji in the response flow.
+    # Reply keyboards cannot render Premium custom-emoji icons themselves, but
+    # preserving the original emoji lets the outgoing reply convert it into a
+    # Premium custom-emoji MessageEntity.
     keyboard_cls = types.KeyboardButton
     if not getattr(keyboard_cls, "_premium_label_patched", False):
         original_keyboard_init = keyboard_cls.__init__
@@ -269,11 +274,9 @@ def _install_premium_emoji_support():
             args = list(args)
             label = args[0] if args else kwargs.get("text", "")
             if isinstance(label, str):
-                for token in sorted(PREMIUM_EMOJI_IDS, key=len, reverse=True):
-                    label = label.replace(token, "")
                 for token in UNSUPPORTED_EMOJI:
                     label = label.replace(token, "")
-                label = re.sub(r"\s{2,}", " ", label).strip()
+                label = re.sub(r"\\s{2,}", " ", label).strip()
                 if args:
                     args[0] = label
                 else:
