@@ -154,7 +154,13 @@ PREMIUM_EMOJI_IDS = {
 
 # These were not supplied with custom emoji IDs; remove them rather than
 # leave ordinary emoji or invent IDs.
-UNSUPPORTED_EMOJI = ("🔓", "📜", "📛", "🗜️")
+UNSUPPORTED_EMOJI = (
+    "🔓", "📜", "📛", "🗜️",
+    "ℹ️", "⏭️", "⏱️", "▶️", "✳️", "❓", "➡️", "⬅️", "⬆️",
+    "⭐", "〽️", "🆓", "🆔", "🆕", "🏠", "👇", "💥", "💳",
+    "📁", "📄", "📖", "📣", "📨", "🔑", "🔗", "🔧", "🔰",
+    "🟠", "🟡", "🟨", "🤖"
+)
 
 def _premium_emoji_text_and_entities(value):
     if not isinstance(value, str) or not value:
@@ -184,7 +190,163 @@ def _premium_emoji_text_and_entities(value):
         i += 1
     return "".join(text_out), (entities or None)
 
+def _strip_unavailable_emoji(value):
+    """Remove emoji that have no supplied Premium custom-emoji ID."""
+    if not isinstance(value, str) or not value:
+        return value
+    for token in sorted(UNSUPPORTED_EMOJI, key=len, reverse=True):
+        value = value.replace(token, "")
+    return re.sub(r"\\s{2,}", " ", value).strip()
+
+
+def _all_emoji_tokens():
+    return sorted(set(PREMIUM_EMOJI_IDS) | set(UNSUPPORTED_EMOJI), key=len, reverse=True)
+
+
 def _install_premium_emoji_support():
+    # Convert every outgoing message/caption into Telegram custom-emoji entities.
+    # Include common media and edit methods so the treatment is not limited to
+    # send_message / edit_message_text.
+    for method_name, text_arg, entity_key in (
+        ("send_message", 1, "entities"),
+        ("edit_message_text", 0, "entities"),
+        ("send_photo", None, "caption_entities"),
+        ("send_video", None, "caption_entities"),
+        ("send_document", None, "caption_entities"),
+        ("send_animation", None, "caption_entities"),
+        ("send_audio", None, "caption_entities"),
+        ("send_voice", None, "caption_entities"),
+        ("edit_message_caption", None, "caption_entities"),
+    ):
+        original = getattr(bot, method_name, None)
+        if original is None or getattr(original, "_premium_wrapped", False):
+            continue
+        def make_wrapper(fn, arg_index, entity_name):
+            def wrapped(*args, **kwargs):
+                args = list(args)
+                if arg_index is None:
+                    value = kwargs.get("caption")
+                    if value is None:
+                        return fn(*args, **kwargs)
+                    new_value, generated = _premium_emoji_text_and_entities(value)
+                    kwargs["caption"] = new_value
+                elif len(args) > arg_index:
+                    value = args[arg_index]
+                    new_value, generated = _premium_emoji_text_and_entities(value)
+                    args[arg_index] = new_value
+                else:
+                    value = kwargs.get("text")
+                    if value is None:
+                        return fn(*args, **kwargs)
+                    new_value, generated = _premium_emoji_text_and_entities(value)
+                    kwargs["text"] = new_value
+                if generated:
+                    kwargs[entity_name] = list(kwargs.get(entity_name) or []) + generated
+                return fn(*args, **kwargs)
+            wrapped._premium_wrapped = True
+            return wrapped
+        setattr(bot, method_name, make_wrapper(original, text_arg, entity_key))
+
+    # Telegram command descriptions and bot profile descriptions do not accept
+    # MessageEntity objects. Remove unsupported emoji there instead of leaving
+    # normal emoji visible or sending invalid entity parameters.
+    for method_name in ("set_my_commands", "set_my_description",
+                        "set_my_short_description", "set_chat_description"):
+        original = getattr(bot, method_name, None)
+        if original is None or getattr(original, "_premium_description_wrapped", False):
+            continue
+        def make_description_wrapper(fn, name):
+            def wrapped(*args, **kwargs):
+                args = list(args)
+                if name == "set_my_commands":
+                    commands = args[0] if args else kwargs.get("commands")
+                    if commands:
+                        cleaned = []
+                        for command in commands:
+                            description = _strip_unavailable_emoji(getattr(command, "description", ""))
+                            try:
+                                command.description = description
+                            except Exception:
+                                pass
+                            cleaned.append(command)
+                        if args:
+                            args[0] = cleaned
+                        else:
+                            kwargs["commands"] = cleaned
+                else:
+                    keys = ("description", "short_description")
+                    for key in keys:
+                        if key in kwargs and isinstance(kwargs[key], str):
+                            kwargs[key] = _strip_unavailable_emoji(kwargs[key])
+                    if args:
+                        args = [_strip_unavailable_emoji(v) if isinstance(v, str) else v for v in args]
+                return fn(*args, **kwargs)
+            wrapped._premium_description_wrapped = True
+            return wrapped
+        setattr(bot, method_name, make_description_wrapper(original, method_name))
+
+    # Inline buttons support one Premium custom-emoji icon. Preserve the ID
+    # for the first leading known emoji and remove every other emoji from the
+    # visible label so no ordinary emoji is left in button text.
+    inline_cls = types.InlineKeyboardButton
+    if not getattr(inline_cls, "_premium_icon_patched", False):
+        original_init = inline_cls.__init__
+        original_to_dict = inline_cls.to_dict
+        def premium_inline_init(self, *args, **kwargs):
+            args = list(args)
+            label = args[0] if args else kwargs.get("text", "")
+            if isinstance(label, str):
+                icon_id = None
+                for token in _all_emoji_tokens():
+                    if label.startswith(token):
+                        icon_id = PREMIUM_EMOJI_IDS.get(token)
+                        label = label[len(token):].lstrip()
+                        break
+                for token in _all_emoji_tokens():
+                    label = label.replace(token, "")
+                label = re.sub(r"\\s{2,}", " ", label).strip()
+                if args:
+                    args[0] = label
+                else:
+                    kwargs["text"] = label
+                if icon_id:
+                    kwargs.pop("icon_custom_emoji_id", None)
+            original_init(self, *args, **kwargs)
+            if isinstance(label, str) and 'icon_id' in locals() and icon_id:
+                self._premium_icon_custom_emoji_id = icon_id
+        def premium_inline_to_dict(self):
+            data = original_to_dict(self)
+            icon_id = getattr(self, "_premium_icon_custom_emoji_id", None)
+            if icon_id:
+                data["icon_custom_emoji_id"] = icon_id
+            return data
+        inline_cls.__init__ = premium_inline_init
+        inline_cls.to_dict = premium_inline_to_dict
+        inline_cls._premium_icon_patched = True
+
+    # Reply keyboards cannot render custom emoji. Strip every emoji from their
+    # labels; all main navigation is presented with inline buttons instead.
+    keyboard_cls = types.KeyboardButton
+    if not getattr(keyboard_cls, "_premium_label_patched", False):
+        original_keyboard_init = keyboard_cls.__init__
+        def premium_keyboard_init(self, *args, **kwargs):
+            args = list(args)
+            label = args[0] if args else kwargs.get("text", "")
+            if isinstance(label, str):
+                for token in _all_emoji_tokens():
+                    label = label.replace(token, "")
+                label = re.sub(r"\\s{2,}", " ", label).strip()
+                if args:
+                    args[0] = label
+                else:
+                    kwargs["text"] = label
+            original_keyboard_init(self, *args, **kwargs)
+        keyboard_cls.__init__ = premium_keyboard_init
+        keyboard_cls._premium_label_patched = True
+
+_install_premium_emoji_support()
+# --- End Premium custom emoji support ---
+:
     # Patch outgoing text/caption methods once. Existing parse_mode, markup,
     # reply parameters and all other options are preserved.
     for method_name, text_arg, kwarg_name in (
